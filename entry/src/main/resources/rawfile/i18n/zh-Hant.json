@@ -230,7 +230,7 @@
   "network.dnsPending": "等待網路下發…",
   "network.id": "網路 ID",
   "network.managedRoutes": "託管路由",
-  "network.managedRoutes.footer": "關閉開關可臨時停用對應路由，連線期間持續生效；網路自身網段不可停用",
+  "network.managedRoutes.footer": "關閉開關即停用對應路由，停用將保留，直至重新啟用或刪除網路；網路自身網段不可停用",
   "network.route": "路由",
   "network.routeLabel %lld": "路由%lld",
   "network.allowDefault": "經 ZeroTier 路由（預設路由）",

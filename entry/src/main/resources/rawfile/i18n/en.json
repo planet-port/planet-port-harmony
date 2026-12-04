@@ -230,7 +230,7 @@
   "network.dnsPending": "Waiting for network…",
   "network.id": "Network ID",
   "network.managedRoutes": "Managed Routes",
-  "network.managedRoutes.footer": "Turn off to disable a route for this session. The network's own subnet cannot be disabled.",
+  "network.managedRoutes.footer": "Turn off to disable a route. The disabled state persists until re-enabled or the network is removed. The network's own subnet cannot be disabled.",
   "network.route": "Route",
   "network.routeLabel %lld": "Route %lld",
   "network.allowDefault": "Route via ZeroTier (Default Route)",
