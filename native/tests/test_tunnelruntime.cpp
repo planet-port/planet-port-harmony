@@ -874,6 +874,53 @@ TEST(TunnelRuntime, MultiNetwork_NoDefaultRouteAndMtuMin)
     EXPECT_EQ(req.mtu, 1400); // 声明值取最小
 }
 
+// ⑩a 多网络下某网 allowDefault=true：其控制器下发的 managed 0.0.0.0/0 仍被聚合层
+// 遮蔽——默认路由唯一性约束在聚合层，per-net 四级过滤看不见网络数
+TEST(TunnelRuntime, MultiNetwork_AllowDefaultOneNet_MasksManagedDefaultRoute)
+{
+    Rig r("multidef1");
+    pp::TunnelConfig cfg = mkCfg(r.dir.path, {kNetA, kNetB});
+    cfg.networks[0].allowDefault = true;
+    ASSERT_TRUE(r.rt.start(cfg));
+    r.feed(kNetA, mkConf(kNetA, {"10.0.0.5/24"}, {}, {"0.0.0.0/0", "10.5.0.0/16"}));
+    r.feed(kNetB, mkConf(kNetB, {"10.0.1.5/24"}, {}, {}));
+
+    ASSERT_TRUE(waitUntil([&] {
+        std::lock_guard<std::mutex> lk(r.cap.lock);
+        for (const pp::EstablishRequest &req : r.cap.establishes) {
+            if (req.v4Addrs.size() == 2)
+                return true;
+        }
+        return false;
+    }));
+    std::lock_guard<std::mutex> lk(r.cap.lock);
+    for (const pp::EstablishRequest &req : r.cap.establishes) {
+        if (req.v4Addrs.size() != 2)
+            continue;
+        // 默认路由不落表：expandV4 会把 0.0.0.0/0 按物理洞劈成分片（0.0.0.0/1 等），
+        // 不能只查字面量——直接断言展开结果就是直连网段 + 未停用 managed 路由
+        const std::set<std::string> got(req.routes4.begin(), req.routes4.end());
+        const std::set<std::string> want{"10.0.0.0/24", "10.0.1.0/24", "10.5.0.0/16"};
+        EXPECT_EQ(got, want);
+    }
+}
+
+// ⑩b 数据面转换器喂入过滤后路由：逐条停用网段不进聚合表（与 TUN 展开同一口径）
+TEST(TunnelRuntime, FrameConverterReceivesFilteredRoutes)
+{
+    Rig r("fcfiltered");
+    pp::TunnelConfig cfg = mkCfg(r.dir.path, {kNetA});
+    cfg.networks[0].routesDisabled.push_back({"10.5.0.0/16", "", false});
+    ASSERT_TRUE(r.rt.start(cfg));
+    r.feed(kNetA, mkConf(kNetA, {"10.0.0.5/24"}, {}, {"10.5.0.0/16", "10.6.0.0/16"}));
+    ASSERT_TRUE(waitUntil([&] { return r.cap.establishCount() == 1; }));
+    ASSERT_TRUE(waitUntil([&] {
+        const std::string trace = r.rt.state().applyTrace;
+        return trace.find("routes=2/0") != std::string::npos;
+    }));
+    EXPECT_EQ(r.rt.state().applyTrace.find("routes=3/0"), std::string::npos);
+}
+
 // ⑪ 单网络 routeVia：默认路由展开纳入（挖除物理网段后仍至少一项）+ 路由去重
 TEST(TunnelRuntime, SingleNetwork_RouteViaExpandsDefault)
 {

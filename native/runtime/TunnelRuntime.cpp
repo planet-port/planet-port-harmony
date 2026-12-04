@@ -881,8 +881,10 @@ void TunnelRuntime::applyAggregated()
         const std::map<uint64_t, std::string> conflicts = NetworkContextMath::detectConflicts(ordered);
         m_state.networkConflicts = conflicts; // 全量替换：冲突解除的网络自然出表
         for (const Item &it : items) {
+            // 喂入四级过滤后的 effRoutes：与 TUN 展开共用同一过滤结果（单一口径）。
+            // 传原始 managed 路由会让逐条停用的网段留在聚合表，LPM 命中偏离 TUN 侧
             m_fc.updateNetworkInfo(it.nwid, conflicts.find(it.nwid) == conflicts.end(),
-                                   it.conf->mac, it.v4, it.v6, it.conf->routes);
+                                   it.conf->mac, it.v4, it.v6, it.effRoutes);
         }
         {
             // 收敛：清理本次快照之外的网络上下文（读文件与 leave 并发时的幽灵路由）
@@ -989,8 +991,12 @@ void TunnelRuntime::applyAggregated()
                     if (seenV6.insert(routeKey(r)).second)
                         v6Routes.push_back(r);
                 }
-                // managed 路由：四级过滤（含默认路由与逐条停用）已在 NetFilter 完成
+                // managed 路由：四级过滤已在 NetFilter 完成，但默认路由唯一性是聚合层
+                // 约束——per-net 过滤看不见聚合层网络数，多网下某网 allowDefault=true
+                // 时控制器下发的 0.0.0.0/0 会漏过 per-net 闸门，必须在聚合层兜底遮蔽
                 for (const std::string &raw : it->effRoutes) {
+                    if (!allowDefault && netfilter::isDefaultRouteKey(raw))
+                        continue;
                     const RouteEntry re{raw, RoutePlanner::prefixLen(raw)};
                     const bool v4ish = raw.find('.') != std::string::npos;
                     const bool v6ish = raw.find(':') != std::string::npos;
