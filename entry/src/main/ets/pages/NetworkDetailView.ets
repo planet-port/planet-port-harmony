@@ -298,7 +298,7 @@ export struct NetworkDetailView {
       // 对齐依赖外部删除方 writeNetworks→fireConfig→onConfigChanged→reloadEntry 回流
       return;
     }
-    target.routeViaZeroTier = on;
+    target.allowDefault = on;
     await store.writeNetworks(nets, this.anchorPlanetId);
   }
 
@@ -724,7 +724,7 @@ export struct NetworkDetailView {
           Blank()
           Toggle({
             type: ToggleType.Switch,
-            isOn: this.entry !== null ? this.entry.routeViaZeroTier : false,
+            isOn: this.entry !== null ? this.entry.allowDefault : false,
           })
             // iOS .disabled(routeViaLocked) 直译：ArkUI 禁用态入口是 enabled 反向
             .enabled(!this.routeViaLocked)

@@ -654,12 +654,20 @@ void TunnelRuntime::applyConfigDiffLocked(const TunnelConfig &cfg)
             ++it;
         }
     }
-    // 用户侧配置（routeVia/全局 disableIpv6）变更 → 用核心当前配置热重套
+    // 用户侧配置（四设置/全局 disableIpv6）变更 → 用核心当前配置热重套
     //（appliedEntries 直译；A3 比较键无每网络 DNS 模式——TunnelConfig 契约缺口）
     for (const TunnelConfig::Net &net : cfg.networks) {
         if (std::find(m_joined.begin(), m_joined.end(), net.nwid) == m_joined.end())
             continue;
-        const AppliedKey key{net.routeViaZeroTier, cfg.disableIpv6};
+        std::string keys;
+        for (const netfilter::DisabledRoute &d : net.routesDisabled) {
+            keys += d.target;
+            keys += '|';
+            keys += d.via;
+            keys += ';';
+        }
+        const AppliedKey key{net.allowManaged, net.allowGlobal, net.allowDefault,
+            cfg.disableIpv6, keys};
         const auto it = m_applied.find(net.nwid);
         if (it == m_applied.end() || !(it->second == key)) {
             m_applied[net.nwid] = key;
@@ -822,10 +830,11 @@ void TunnelRuntime::applyAggregated()
 
         struct Item {
             uint64_t nwid = 0;
-            bool routeViaNet = false;
+            bool allowDefaultNet = false;
             const NetConf *conf = nullptr;
             std::vector<std::string> v4;
             std::vector<std::string> v6;
+            std::vector<std::string> effRoutes; // 四级过滤后的 managed 路由
         };
         // 没有可用地址的配置不进数据面（残缺设置同样会黑洞物理路由）
         std::vector<Item> items;
@@ -833,16 +842,25 @@ void TunnelRuntime::applyAggregated()
             const auto sit = m_snapshots.find(net.nwid);
             if (sit == m_snapshots.end())
                 continue;
+            // 四级过滤（managed→global→default→逐条停用）：地址与路由统一经
+            // NetFilter，applyAggregated 不再散落过滤条件（含旧 routeVia 默认路由双口径）
+            const netfilter::Policy policy{net.allowManaged, net.allowGlobal, net.allowDefault,
+                net.routesDisabled};
+            const std::vector<std::string> effAddrs =
+                netfilter::effectiveAddresses(policy, sit->second.assignedAddrs);
+            const std::vector<std::string> effRoutes =
+                netfilter::effectiveRoutes(policy, sit->second.routes);
             Item it;
             it.nwid = net.nwid;
-            it.routeViaNet = net.routeViaZeroTier;
+            it.allowDefaultNet = net.allowDefault;
             it.conf = &sit->second;
-            for (const std::string &a : sit->second.assignedAddrs) {
+            it.effRoutes = effRoutes;
+            for (const std::string &a : effAddrs) {
                 if (a.find('.') != std::string::npos)
                     it.v4.push_back(a);
             }
             if (!m_cfg.disableIpv6) {
-                for (const std::string &a : sit->second.assignedAddrs) {
+                for (const std::string &a : effAddrs) {
                     if (a.find(':') != std::string::npos)
                         it.v6.push_back(a);
                 }
@@ -905,8 +923,8 @@ void TunnelRuntime::applyAggregated()
                       " valid=0（无可用网络，已拆 TUN）");
             teardown = hadTun;
         } else {
-            // 多网络下默认路由一律不生效；单网络按用户选择（routeVia）
-            const bool routeVia = valid.size() == 1 && valid.front()->routeViaNet;
+            // 多网络下默认路由一律不生效；单网络按用户选择（allowDefault）
+            const bool allowDefault = valid.size() == 1 && valid.front()->allowDefaultNet;
             std::vector<std::string> allV4;
             std::vector<std::string> allV6;
             for (const Item *it : valid) {
@@ -951,7 +969,7 @@ void TunnelRuntime::applyAggregated()
                         v6Routes.push_back(r);
                 }
             };
-            if (routeVia) {
+            if (allowDefault) {
                 appendV4(RoutePlanner::expandV4(RouteEntry{"0.0.0.0/0", 0}, v4Holes));
                 appendV6(RoutePlanner::expandV6(RouteEntry{"::/0", 0}, v6Holes));
             }
@@ -971,14 +989,14 @@ void TunnelRuntime::applyAggregated()
                     if (seenV6.insert(routeKey(r)).second)
                         v6Routes.push_back(r);
                 }
-                // managed 路由：默认路由仅在 routeVia 时纳入（非 routeVia 不抢物理默认路由）
-                for (const std::string &raw : it->conf->routes) {
+                // managed 路由：四级过滤（含默认路由与逐条停用）已在 NetFilter 完成
+                for (const std::string &raw : it->effRoutes) {
                     const RouteEntry re{raw, RoutePlanner::prefixLen(raw)};
                     const bool v4ish = raw.find('.') != std::string::npos;
                     const bool v6ish = raw.find(':') != std::string::npos;
-                    if (v4ish && (routeVia || !RoutePlanner::isDefaultRoute(re)))
+                    if (v4ish)
                         appendV4(RoutePlanner::expandV4(re, v4Holes));
-                    if (v6ish && (routeVia || !RoutePlanner::isDefaultRoute(re)))
+                    if (v6ish)
                         appendV6(RoutePlanner::expandV6(re, v6Holes));
                 }
             }

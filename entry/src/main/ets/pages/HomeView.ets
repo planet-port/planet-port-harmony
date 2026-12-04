@@ -538,7 +538,7 @@ export struct HomeView {
     if (enabledCount > 1) {
       // 多网同时启用不抢占默认路由（iOS/Android 行为直译）
       for (const n of nets) {
-        n.routeViaZeroTier = false;
+        n.allowDefault = false;
       }
     }
     await store.writeNetworks(nets, pid);
@@ -635,7 +635,7 @@ export struct HomeView {
    * 例数组整体替换，key 随 lastActivated 翻转 → 重建 → appearsActive/isPending
    * 收敛，Toggle pending 场景闭环）。快照域（netStatus/conflict/config 投影）
    * 不入指纹：卡片内订阅 StatusStore 自触踪闭环，入指纹反而随快照回流高频重
-   * 建（丢复制对勾态+转圈闪烁）；dnsMode/customDns/routeViaZeroTier 卡片不渲
+   * 建（丢复制对勾态+转圈闪烁）；dnsMode/customDns/allowDefault 卡片不渲
    * 染，同不入。数据流与渲染契约依据同 planetPageKey（评审 C-1）。
    */
   private networkCardKey(planet: PlanetProfile, entry: NetworkEntry): string {

@@ -29,6 +29,7 @@
 #include "dataplane/Dataplane.h"
 #include "dataplane/FrameConverter.h"
 #include "dataplane/UdpCom.h"
+#include "runtime/NetFilter.h"
 
 #include <condition_variable>
 #include <cstdint>
@@ -52,7 +53,10 @@ struct TunnelConfig {
     bool disableIpv6 = false;
     struct Net {
         uint64_t nwid = 0;
-        bool routeViaZeroTier = false;
+        bool allowManaged = true;
+        bool allowGlobal = false;
+        bool allowDefault = false; // 旧名 routeViaZeroTier（语义未变）
+        std::vector<netfilter::DisabledRoute> routesDisabled;
     };
     std::vector<Net> networks; // 激活网络（按激活序）
     struct Moon {
@@ -141,7 +145,7 @@ public:
     // kind 仅存活态翻成 running——Failed 存活态的迟到 swap 不掩盖失败（F2）。
     bool swapFd(int fd);
 
-    // 热重配：join/leave/orbit 增量 + appliedEntries 比对（routeVia/disableIpv6
+    // 热重配：join/leave/orbit 增量 + appliedEntries 比对（四设置/disableIpv6
     // 变更经 core.networkConf 刷新快照）→ 重聚合（幂等签名闸门兜底）。未启动 no-op。
     void applyConfig(const TunnelConfig &cfg);
 
@@ -229,9 +233,16 @@ private:
     std::vector<uint64_t> m_joined;            // joinedNetworks（激活序，配对 m_cfg.networks）
     std::vector<uint64_t> m_orbited;           // orbitedMoons
     struct AppliedKey {                        // 用户侧配置比较键（A3 无每网络 DNS 模式）
-        bool routeVia = false;
+        bool allowManaged = true;
+        bool allowGlobal = false;
+        bool allowDefault = false;
         bool disableIpv6 = false;
-        bool operator==(const AppliedKey &o) const { return routeVia == o.routeVia && disableIpv6 == o.disableIpv6; }
+        std::string disabledKeys;              // routesDisabled 序列化（target|via 逗号连接，仅作比较）
+        bool operator==(const AppliedKey &o) const {
+            return allowManaged == o.allowManaged && allowGlobal == o.allowGlobal
+                && allowDefault == o.allowDefault && disableIpv6 == o.disableIpv6
+                && disabledKeys == o.disabledKeys;
+        }
     };
     std::map<uint64_t, AppliedKey> m_applied;  // appliedEntries 直译
     bool m_pathSatisfied = true;               // NetWatch 透出（序列化不含，见 setPathSatisfied）

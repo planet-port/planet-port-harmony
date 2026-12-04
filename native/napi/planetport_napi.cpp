@@ -46,7 +46,11 @@
 //     "identityPerPlanet": false,
 //     "disableIpv6": false,
 //     "networks": [ { "nwid": "0123456789abcdef",       // 16 位 hex（亦容十进制串/数值）
-//                     "routeViaZeroTier": false } ],
+//                     "allowManaged": true,             // 四设置（官方语义）；旧键
+//                     "allowGlobal": false,             // routeViaZeroTier 仍兼容
+//                     "allowDefault": false,            //（等价 allowDefault 缺省回退）
+//                     "routesDisabled": [ { "target": "10.0.0.0/24",
+//                                           "via": "10.0.0.1" } ] } ],
 //     "moons":     [ { "worldId": 199, "seed": 6996 } ] // 数值或字符串（十进制/0x hex）
 //   }
 // onEstablish 出参（跨线程传对象一律字符串化，解析在 ArkTS 包装层 CoreRuntime.ets）：
@@ -448,7 +452,26 @@ bool ParseTunnelConfig(const std::string &json, pp::TunnelConfig &cfg, std::stri
             if (n.kind != mj::Val::OBJ) continue;
             pp::TunnelConfig::Net net;
             net.nwid = mj::asU64(mj::field(n, "nwid"));
-            net.routeViaZeroTier = mj::asBool(mj::field(n, "routeViaZeroTier"), false);
+            net.allowManaged = mj::asBool(mj::field(n, "allowManaged"), true);
+            net.allowGlobal = mj::asBool(mj::field(n, "allowGlobal"), false);
+            // 旧契约键 routeViaZeroTier 无损迁移（语义等价，官方命名）
+            net.allowDefault = mj::asBool(mj::field(n, "allowDefault"),
+                mj::asBool(mj::field(n, "routeViaZeroTier"), false));
+            if (const mj::Val *rd = mj::field(n, "routesDisabled");
+                rd != nullptr && rd->kind == mj::Val::ARR) {
+                for (const mj::Val &d : rd->arr) {
+                    if (d.kind != mj::Val::OBJ)
+                        continue;
+                    netfilter::DisabledRoute r;
+                    r.target = mj::asStr(mj::field(d, "target"));
+                    if (const mj::Val *v = mj::field(d, "via");
+                        v != nullptr && v->kind == mj::Val::STR) {
+                        r.via = v->str;
+                        r.hasVia = true;
+                    }
+                    net.routesDisabled.push_back(std::move(r));
+                }
+            }
             cfg.networks.push_back(net);
         }
     }

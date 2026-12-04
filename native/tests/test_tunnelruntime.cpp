@@ -130,7 +130,7 @@ pp::TunnelConfig mkCfg(const std::string &root, const std::vector<uint64_t> &nwi
     cfg.identityPerPlanet = false;
     cfg.disableIpv6 = disableIpv6;
     for (uint64_t n : nwids)
-        cfg.networks.push_back({n, false});
+        cfg.networks.push_back({n}); // 其余字段取 Net 缺省（allowManaged=true 等）
     for (const auto &m : moons)
         cfg.moons.push_back({m.first, m.second});
     return cfg;
@@ -879,7 +879,7 @@ TEST(TunnelRuntime, SingleNetwork_RouteViaExpandsDefault)
 {
     Rig r("routevia");
     pp::TunnelConfig cfg = mkCfg(r.dir.path, {kNetA});
-    cfg.networks[0].routeViaZeroTier = true;
+    cfg.networks[0].allowDefault = true;
     ASSERT_TRUE(r.rt.start(cfg));
     r.feed(kNetA, mkConf(kNetA, {"10.0.0.5/24"}, {}, {"0.0.0.0/0", "10.5.0.0/16"}));
     ASSERT_TRUE(waitUntil([&] { return r.cap.establishCount() == 1; }));
@@ -891,6 +891,80 @@ TEST(TunnelRuntime, SingleNetwork_RouteViaExpandsDefault)
     // 去重：无重复项
     const std::set<std::string> uniq(req.routes4.begin(), req.routes4.end());
     EXPECT_EQ(uniq.size(), req.routes4.size());
+}
+
+// ⑪a allowDefault off：默认路由剔除、其余 managed 路由保留（官方语义）
+TEST(TunnelRuntime, AllowDefaultOffKeepsNonDefaultManagedRoutes)
+{
+    Rig r("allowdefoff");
+    ASSERT_TRUE(r.rt.start(mkCfg(r.dir.path, {kNetA})));
+    r.feed(kNetA, mkConf(kNetA, {"10.0.0.5/24"}, {}, {"0.0.0.0/0", "10.5.0.0/16"}));
+    ASSERT_TRUE(waitUntil([&] { return r.cap.establishCount() == 1; }));
+    const pp::EstablishRequest req = r.cap.establishAt(0);
+    EXPECT_EQ(std::find(req.routes4.begin(), req.routes4.end(), "0.0.0.0/0"),
+        req.routes4.end());
+    EXPECT_NE(std::find(req.routes4.begin(), req.routes4.end(), "10.5.0.0/16"),
+        req.routes4.end());
+    EXPECT_NE(std::find(req.routes4.begin(), req.routes4.end(), "10.0.0.0/24"),
+        req.routes4.end());
+}
+
+// ⑪b allowGlobal off：公网段地址与路由剔除（私网段保留）
+TEST(TunnelRuntime, AllowGlobalOffFiltersGlobalSpace)
+{
+    Rig r("allowglobaloff");
+    ASSERT_TRUE(r.rt.start(mkCfg(r.dir.path, {kNetA})));
+    r.feed(kNetA, mkConf(kNetA, {"10.0.0.5/24", "8.8.8.8/32"}, {},
+        {"10.0.0.0/24", "8.8.8.0/24 via 10.0.0.1"}));
+    ASSERT_TRUE(waitUntil([&] { return r.cap.establishCount() == 1; }));
+    const pp::EstablishRequest req = r.cap.establishAt(0);
+    EXPECT_EQ(req.v4Addrs, std::vector<std::string>{"10.0.0.5/24"});
+    EXPECT_EQ(std::find(req.routes4.begin(), req.routes4.end(), "8.8.8.0/24"),
+        req.routes4.end());
+    EXPECT_NE(std::find(req.routes4.begin(), req.routes4.end(), "10.0.0.0/24"),
+        req.routes4.end());
+}
+
+// ⑪c allowManaged off：该网络地址与路由全不进数据面（快照仍登记，仅展示）
+TEST(TunnelRuntime, AllowManagedOffExcludesNetwork)
+{
+    Rig r("allowmanagedoff");
+    pp::TunnelConfig cfg = mkCfg(r.dir.path, {kNetA});
+    cfg.networks[0].allowManaged = false;
+    ASSERT_TRUE(r.rt.start(cfg));
+    r.feed(kNetA, mkConf(kNetA, {"10.0.0.5/24"}, {}, {"10.0.0.0/24"}));
+    // effAddrs 经四级过滤为空 → 网络不进聚合 → 无 establish（无 TUN 可建）
+    waitUntil([&] { return r.cap.establishCount() > 0; }, 400);
+    EXPECT_EQ(r.cap.establishCount(), 0u);
+    EXPECT_EQ(r.cap.teardownCount(), 0); // 启动期无 TUN，teardown 静音
+    // 快照仍登记（UI 展示不受过滤影响）
+    EXPECT_NE(r.rt.state().networkConfigs.find(kNetA), r.rt.state().networkConfigs.end());
+    r.rt.stop();
+}
+
+// ⑪d 逐条停用：命中项剔除、控制器改键（via 不同）自动恢复
+TEST(TunnelRuntime, RoutesDisabledFiltersPerRoute)
+{
+    Rig r("routesdisabled");
+    pp::TunnelConfig cfg = mkCfg(r.dir.path, {kNetA});
+    cfg.networks[0].routesDisabled.push_back({"10.5.0.0/16", "", false});
+    ASSERT_TRUE(r.rt.start(cfg));
+    r.feed(kNetA, mkConf(kNetA, {"10.0.0.5/24"}, {}, {"10.5.0.0/16", "10.6.0.0/16"}));
+    ASSERT_TRUE(waitUntil([&] { return r.cap.establishCount() == 1; }));
+    pp::EstablishRequest req = r.cap.establishAt(0);
+    EXPECT_EQ(std::find(req.routes4.begin(), req.routes4.end(), "10.5.0.0/16"),
+        req.routes4.end());
+    EXPECT_NE(std::find(req.routes4.begin(), req.routes4.end(), "10.6.0.0/16"),
+        req.routes4.end());
+
+    // 控制器改键（同网段换 via）：停用键不再命中 → 路由自动恢复
+    cfg.networks[0].routesDisabled.clear();
+    cfg.networks[0].routesDisabled.push_back({"10.5.0.0/16", "10.9.9.9", true});
+    r.rt.applyConfig(cfg);
+    ASSERT_TRUE(waitUntil([&] { return r.cap.establishCount() == 2; }));
+    req = r.cap.establishAt(1);
+    EXPECT_NE(std::find(req.routes4.begin(), req.routes4.end(), "10.5.0.0/16"),
+        req.routes4.end());
 }
 
 // ⑫ 事件日志：时间戳 HH:MM:SS.mmm + takeLast(40)

@@ -20,9 +20,17 @@ import { IdentityStore } from '../store/IdentityStore';
 import { ExtStateBus } from './ExtStateBus';
 
 // start/applyConfig 入参 JSON 形态（ArkTS 字面量须显式类型承载；键名禁改）
+interface TunnelConfigDisabledRouteJson {
+  target: string; // 规范化 CIDR
+  via: string | null; // null = 直连路由
+}
+
 interface TunnelConfigNetJson {
   nwid: string; // 16 位 hex 字符串（NAPI 侧 strtoull base16）
-  routeViaZeroTier: boolean;
+  allowManaged: boolean;
+  allowGlobal: boolean;
+  allowDefault: boolean;
+  routesDisabled: Array<TunnelConfigDisabledRouteJson>;
 }
 
 interface TunnelConfigMoonJson {
@@ -229,8 +237,14 @@ export class ExtRuntime {
         ? `${store.paths.planetsDir}/${planet.fileName}` : '',
       identityPerPlanet: prefs.identityPerPlanet,
       disableIpv6: prefs.disableIpv6,
-      networks: networks.map((n): TunnelConfigNetJson =>
-        ({ nwid: n.networkId, routeViaZeroTier: n.routeViaZeroTier })),
+      networks: networks.map((n): TunnelConfigNetJson => ({
+        nwid: n.networkId,
+        allowManaged: n.allowManaged,
+        allowGlobal: n.allowGlobal,
+        allowDefault: n.allowDefault,
+        routesDisabled: n.routesDisabled.map((d): TunnelConfigDisabledRouteJson =>
+          ({ target: d.target, via: d.via })),
+      })),
       moons: moons.map((m): TunnelConfigMoonJson =>
         ({ worldId: m.worldId, seed: m.seed })),
     };

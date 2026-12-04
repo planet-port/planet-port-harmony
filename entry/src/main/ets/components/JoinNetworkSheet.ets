@@ -341,8 +341,8 @@ export struct JoinNetworkSheet {
   @Local cm: ColorModeSignal = colorModeSignal;
   /** 网络 ID 输入（展示态大写；落库小写，iOS 同裁决） */
   @Local networkId: string = '';
-  /** 默认路由经 ZeroTier（iOS routeViaZeroTier） */
-  @Local routeViaZeroTier: boolean = false;
+  /** 默认路由经 ZeroTier（iOS allowDefault） */
+  @Local allowDefault: boolean = false;
   /** DNS 编辑状态 */
   @Local dns: DnsEditor = new DnsEditor();
   /** 扫码层显隐 */
@@ -433,7 +433,7 @@ export struct JoinNetworkSheet {
         return;
       }
       // 仅保存不自动连接，由用户手动打开开关（iOS :85-91 直译）
-      nets.push(new NetworkEntry(newId, newId, false, this.routeViaZeroTier,
+      nets.push(new NetworkEntry(newId, newId, false, this.allowDefault,
         this.dns.mode,
         this.dns.mode === DnsMode.Custom ? this.dns.customServers() : [], planetId));
       // writeNetworks 整组替换 + fireConfig（configChanged 监听 + CONFIG_CHANGED
@@ -551,9 +551,9 @@ export struct JoinNetworkSheet {
                     .fontSize(FS_BODY)
                     .fontColor(DesignTokens.textPrimary(this.cm.dark))
                   Blank()
-                  Toggle({ type: ToggleType.Switch, isOn: this.routeViaZeroTier })
+                  Toggle({ type: ToggleType.Switch, isOn: this.allowDefault })
                     .onChange((on: boolean): void => {
-                      this.routeViaZeroTier = on;
+                      this.allowDefault = on;
                     })
                 }
                 .width('100%')

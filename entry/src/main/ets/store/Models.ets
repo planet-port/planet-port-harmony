@@ -64,23 +64,41 @@ export class PlanetProfile {
   }
 }
 
+/** 托管路由逐条停用键（官方 routesDisabled 项；via null = 直连路由） */
+export class DisabledRoute {
+  target: string; // 规范化 CIDR（地址回写、主机位归零、前缀裸数字）
+  via: string | null;
+
+  constructor(target: string, via: string | null) {
+    this.target = target;
+    this.via = via;
+  }
+}
+
 export class NetworkEntry {
   networkId: string; // 16 位小写十六进制
   networkName: string;
   lastActivated: boolean;
-  routeViaZeroTier: boolean;
+  allowDefault: boolean; // 旧名 routeViaZeroTier，fromJson 无损迁移
   dnsMode: DnsMode;
   customDns: string[];
   planetId: string | null;
   lastConflict: string | null; // "address"|"subnet"|"timeout"；null=无
+  allowManaged: boolean;
+  allowGlobal: boolean;
+  routesDisabled: DisabledRoute[];
 
   constructor(networkId: string, networkName: string, lastActivated: boolean,
-    routeViaZeroTier: boolean, dnsMode: DnsMode, customDns: string[],
-    planetId: string | null = null, lastConflict: string | null = null) {
+    allowDefault: boolean, dnsMode: DnsMode, customDns: string[],
+    planetId: string | null = null, lastConflict: string | null = null,
+    allowManaged: boolean = true, allowGlobal: boolean = false,
+    routesDisabled: DisabledRoute[] = []) {
     this.networkId = networkId; this.networkName = networkName;
-    this.lastActivated = lastActivated; this.routeViaZeroTier = routeViaZeroTier;
+    this.lastActivated = lastActivated; this.allowDefault = allowDefault;
     this.dnsMode = dnsMode; this.customDns = customDns;
     this.planetId = planetId; this.lastConflict = lastConflict;
+    this.allowManaged = allowManaged; this.allowGlobal = allowGlobal;
+    this.routesDisabled = routesDisabled;
   }
 
   get id(): string { return this.networkId; } // 计算属性对齐 Kotlin val id get()
@@ -91,25 +109,48 @@ export class NetworkEntry {
     const dnsName = (o['dnsMode'] ?? 'none') as string;
     const dnsMode = dnsName === 'network' ? DnsMode.Network
       : dnsName === 'custom' ? DnsMode.Custom : DnsMode.None;
+    // routesDisabled 读侧容错：非法形态回落空列表（垃圾输入不放大，同枚举回落口径）
+    const rawDisabled = o['routesDisabled'];
+    const routesDisabled: DisabledRoute[] = Array.isArray(rawDisabled)
+      ? (rawDisabled as Object[]).map((d: Object): DisabledRoute => {
+        const rec = d as Record<string, Object>;
+        return new DisabledRoute((rec['target'] ?? '') as string,
+          Models.nullOrString(rec['via']));
+      })
+      : [];
     return new NetworkEntry(
       (o['networkId'] ?? '') as string,
       (o['networkName'] ?? '') as string,
       (o['lastActivated'] ?? false) as boolean,
-      (o['routeViaZeroTier'] ?? false) as boolean,
+      // 旧键 routeViaZeroTier 无损迁移（语义等价，官方命名）
+      ((o['allowDefault'] ?? o['routeViaZeroTier'] ?? false)) as boolean,
       dnsMode,
       dns,
       Models.nullOrString(o['planetId']),
       Models.nullOrString(o['lastConflict']),
+      (o['allowManaged'] ?? true) as boolean,
+      (o['allowGlobal'] ?? false) as boolean,
+      routesDisabled,
     );
   }
 
   toJson(): Record<string, Object> {
+    // routesDisabled 项只写新键（via null 字面量 = 直连路由）
+    const routesDisabled: Array<Record<string, Object>> = this.routesDisabled.map(
+      (d: DisabledRoute): Record<string, Object> => {
+        const item: Record<string, Object | null> = {
+          'target': d.target, 'via': Models.stringOrNull(d.via),
+        };
+        return item as Record<string, Object>;
+      });
     const o: Record<string, Object | null> = {
       'networkId': this.networkId, 'networkName': this.networkName,
-      'lastActivated': this.lastActivated, 'routeViaZeroTier': this.routeViaZeroTier,
+      'lastActivated': this.lastActivated, 'allowDefault': this.allowDefault,
       'dnsMode': this.dnsMode as string, 'customDns': this.customDns,
       'planetId': Models.stringOrNull(this.planetId),
       'lastConflict': Models.stringOrNull(this.lastConflict),
+      'allowManaged': this.allowManaged, 'allowGlobal': this.allowGlobal,
+      'routesDisabled': routesDisabled,
     };
     return o as Record<string, Object>;
   }
