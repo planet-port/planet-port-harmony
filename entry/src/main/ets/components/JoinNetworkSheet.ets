@@ -547,7 +547,7 @@ export struct JoinNetworkSheet {
             Column() {
               Column() {
                 Row() {
-                  Text(this.loc('join.routeVia'))
+                  Text(this.loc('join.allowDefault'))
                     .fontSize(FS_BODY)
                     .fontColor(DesignTokens.textPrimary(this.cm.dark))
                   Blank()
@@ -564,7 +564,7 @@ export struct JoinNetworkSheet {
               .backgroundColor(DesignTokens.cardBg(this.cm.dark))
               .borderRadius(DesignTokens.RADIUS_SM)
               .margin({ left: FORM_MARGIN, right: FORM_MARGIN })
-              this.sectionFooter('join.routeViaFooter')
+              this.sectionFooter('join.allowDefaultFooter')
             }
             .width('100%')
 

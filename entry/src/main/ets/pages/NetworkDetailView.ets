@@ -23,7 +23,8 @@ import { image } from '@kit.ImageKit';
 import { AppNav } from '../ui/AppRoot';
 import { AppState } from '../ui/AppState';
 import { StoreRepo } from '../store/StoreRepo';
-import { DnsMode, NetworkEntry, PlanetProfile } from '../store/Models';
+import { DisabledRoute, DnsMode, NetworkEntry, PlanetProfile } from '../store/Models';
+import { RouteKeys } from '../common/RouteKeys';
 import { NetConfSnapshot, TunnelSnapshot } from '../common/TunnelContract';
 import { StatusStore } from '../tunnel/StatusStore';
 import { TunnelController } from '../tunnel/TunnelController';
@@ -75,7 +76,7 @@ export struct NetworkDetailView {
   /** 已切到 via 网关视图的路由下标（点击值区域切换；整体替换触踪） */
   @Local viaExpandedRoutes: Set<number> = new Set<number>();
   /** 默认路由开关是否锁定（多网同时连接唯一性无解；reloadEntry 派生） */
-  @Local routeViaLocked: boolean = false;
+  @Local allowDefaultLocked: boolean = false;
   /** 删除行全局 y（onAreaChange 上报；气泡锚点） */
   @Local deleteAnchorY: number = 0;
   /** 宿主层根节点全局 y（iOS geo.frame(in: .global).minY 对应物；满幅恒 0） */
@@ -122,7 +123,7 @@ export struct NetworkDetailView {
       ?? null;
     // 多网同时连接时默认路由的唯一性无解，锁定开关（iOS routeViaLocked 直译：
     // 只有隧道行星下才存在"同时连接"的其他网络）
-    this.routeViaLocked = this.anchorPlanetId === this.app.activePlanetId
+    this.allowDefaultLocked = this.anchorPlanetId === this.app.activePlanetId
       && nets.some((n: NetworkEntry): boolean =>
         n.networkId !== this.networkId && n.lastActivated);
     if (!this.dnsInited && this.entry !== null) {
@@ -287,9 +288,10 @@ export struct NetworkDetailView {
     await store.writeNetworks(nets, this.anchorPlanetId);
   }
 
-  /** 默认路由开关写回（iOS updateRouteViaZeroTier 直译）：UI 只落开关值，
-   *  多网数据面/控制面双侧拦截归隧道侧 RoutePlanner 既有能力 */
-  private async updateRouteVia(on: boolean): Promise<void> {
+  /** 设置写回统一入口（iOS updateRouteViaZeroTier 直译的泛化）：读回归属行星
+   *  → 变异目标条目 → 整组替换（内部 fireConfig 热重配）。UI 只落开关值，
+   *  多网数据面/控制面双侧拦截归隧道侧 NetFilter/RoutePlanner 既有能力 */
+  private async updateUserSetting(mutate: (n: NetworkEntry) => void): Promise<void> {
     const store = StoreRepo.store;
     const nets = await store.readNetworks(this.anchorPlanetId);
     const target = nets.find((n: NetworkEntry): boolean => n.networkId === this.networkId);
@@ -298,8 +300,29 @@ export struct NetworkDetailView {
       // 对齐依赖外部删除方 writeNetworks→fireConfig→onConfigChanged→reloadEntry 回流
       return;
     }
-    target.allowDefault = on;
+    mutate(target);
     await store.writeNetworks(nets, this.anchorPlanetId);
+  }
+
+  /** 托管路由逐条启停（停用键 = 规范化 target + via 全等，RouteKeys 与 C++
+   *  NetFilter 同口径）：on = 启用；控制器改键（via 变化）即自动恢复 */
+  private updateRouteDisabled(route: string, on: boolean): void {
+    void this.updateUserSetting((n: NetworkEntry): void => {
+      const key = RouteKeys.disabledKey(route);
+      const list = n.routesDisabled;
+      const hit = list.findIndex((d: DisabledRoute): boolean =>
+        d.target === key.target && d.via === key.via);
+      if (on && hit >= 0) {
+        list.splice(hit, 1);
+      } else if (!on && hit < 0) {
+        list.push(new DisabledRoute(key.target, key.via));
+      }
+    });
+  }
+
+  /** 托管路由行的停用态（entry 未载入视为启用，避免开关闪烁） */
+  private routeDisabled(route: string): boolean {
+    return this.entry !== null && RouteKeys.isDisabled(route, this.entry.routesDisabled);
   }
 
   /** 删除（iOS deleteNetwork 直译）：store.deleteNetwork（内部 fireConfig）→
@@ -384,7 +407,7 @@ export struct NetworkDetailView {
             this.addrsSection()
             this.routesSection()
             this.dnsSection()
-            this.routeViaSection()
+            this.settingsSection()
             this.deleteSection()
           }
           .width('100%')
@@ -602,9 +625,9 @@ export struct NetworkDetailView {
     .width('100%')
   }
 
-  /** 路由行（iOS RouteRow 直译）：默认显示目标网段，直连路由不可切换；
-   *  有 via 网关时点击值区域切换为 "via 网关" 视图（图标仅作可切换暗示，
-   *  值文字与其它行同色不用主色——iOS :285 注释直译） */
+  /** 路由行（iOS RouteRow 直译 + 本仓逐条启停扩展）：默认显示目标网段，
+   *  有 via 网关时点击值区域切换为 "via 网关" 视图；尾部启停开关（本段网段
+   *  不可停用——不渲染开关），停用行值文字置灰 */
   @Builder
   routeRow(index: number, route: string) {
     Row() {
@@ -626,6 +649,7 @@ export struct NetworkDetailView {
             .fontColor([DesignTokens.textSecondary(this.cm.dark)])
         }
         .alignItems(VerticalAlign.Center)
+        .opacity(this.routeDisabled(route) ? 0.38 : 1) // 停用行置灰（iOS .opacity 直译）
         .onClick((): void => this.toggleVia(index))
         .accessibilityText(this.loc('network.managedRoutes'))
         .accessibilityDescription(route)
@@ -635,6 +659,12 @@ export struct NetworkDetailView {
           .fontFamily(DesignTokens.FONT_MONO)
           .fontColor(DesignTokens.textSecondary(this.cm.dark))
           .maxLines(1)
+          .opacity(this.routeDisabled(route) ? 0.38 : 1) // 停用行置灰（iOS .opacity 直译）
+      }
+      if (!RouteKeys.isOwnSubnet(route, this.assignedAddrs())) {
+        Toggle({ type: ToggleType.Switch, isOn: !this.routeDisabled(route) })
+          .margin({ left: 8 })
+          .onChange((on: boolean): void => this.updateRouteDisabled(route, on))
       }
     }
     .width('100%')
@@ -661,6 +691,7 @@ export struct NetworkDetailView {
       .backgroundColor(DesignTokens.cardBg(this.cm.dark))
       .borderRadius(DesignTokens.RADIUS_SM)
       .margin({ left: FORM_MARGIN, right: FORM_MARGIN })
+      this.sectionFooter('network.managedRoutes.footer')
     }
     .width('100%')
   }
@@ -712,13 +743,51 @@ export struct NetworkDetailView {
     .width('100%')
   }
 
-  /** 默认路由区（iOS :94-105 直译）：多网锁定时禁用 + 锁定文案 */
+  /** 托管设置区（官方四设置之三开关）：managed off → 其余置灰（后两级依赖
+   *  前级托管语义）；默认路由保留多网络锁（iOS routeViaLocked 语义，
+   *  改名 allowDefaultLocked）；footer 三态按当前生效约束取文案 */
   @Builder
-  routeViaSection() {
+  settingsSection() {
     Column() {
       Column() {
         Row() {
-          Text(this.loc('network.routeVia'))
+          Text(this.loc('network.allowManaged'))
+            .fontSize(FS_BODY)
+            .fontColor(DesignTokens.textPrimary(this.cm.dark))
+          Blank()
+          Toggle({
+            type: ToggleType.Switch,
+            isOn: this.entry !== null ? this.entry.allowManaged : false,
+          })
+            .onChange((on: boolean): void => {
+              void this.updateUserSetting((n: NetworkEntry): void => {
+                n.allowManaged = on;
+              });
+            })
+        }
+        .width('100%')
+        .height(ROW_HEIGHT)
+        Row() {
+          Text(this.loc('network.allowGlobal'))
+            .fontSize(FS_BODY)
+            .fontColor(DesignTokens.textPrimary(this.cm.dark))
+          Blank()
+          Toggle({
+            type: ToggleType.Switch,
+            isOn: this.entry !== null ? this.entry.allowGlobal : false,
+          })
+            // iOS .disabled(!allowManaged) 直译：ArkUI 禁用态入口是 enabled 反向
+            .enabled(this.entry !== null && this.entry.allowManaged)
+            .onChange((on: boolean): void => {
+              void this.updateUserSetting((n: NetworkEntry): void => {
+                n.allowGlobal = on;
+              });
+            })
+        }
+        .width('100%')
+        .height(ROW_HEIGHT)
+        Row() {
+          Text(this.loc('network.allowDefault'))
             .fontSize(FS_BODY)
             .fontColor(DesignTokens.textPrimary(this.cm.dark))
           Blank()
@@ -727,8 +796,12 @@ export struct NetworkDetailView {
             isOn: this.entry !== null ? this.entry.allowDefault : false,
           })
             // iOS .disabled(routeViaLocked) 直译：ArkUI 禁用态入口是 enabled 反向
-            .enabled(!this.routeViaLocked)
-            .onChange((on: boolean): void => void this.updateRouteVia(on))
+            .enabled(this.entry !== null && this.entry.allowManaged && !this.allowDefaultLocked)
+            .onChange((on: boolean): void => {
+              void this.updateUserSetting((n: NetworkEntry): void => {
+                n.allowDefault = on;
+              });
+            })
         }
         .width('100%')
         .height(ROW_HEIGHT)
@@ -738,10 +811,12 @@ export struct NetworkDetailView {
       .backgroundColor(DesignTokens.cardBg(this.cm.dark))
       .borderRadius(DesignTokens.RADIUS_SM)
       .margin({ left: FORM_MARGIN, right: FORM_MARGIN })
-      if (this.routeViaLocked) {
-        this.sectionFooter('network.routeVia.lockedFooter')
+      if (this.entry !== null && !this.entry.allowManaged) {
+        this.sectionFooter('network.allowManaged.offFooter')
+      } else if (this.allowDefaultLocked) {
+        this.sectionFooter('network.allowDefault.lockedFooter')
       } else {
-        this.sectionFooter('network.routeVia.footer')
+        this.sectionFooter('network.allowDefault.footer')
       }
     }
     .width('100%')
