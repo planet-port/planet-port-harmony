@@ -462,7 +462,7 @@ bool ParseTunnelConfig(const std::string &json, pp::TunnelConfig &cfg, std::stri
                 for (const mj::Val &d : rd->arr) {
                     if (d.kind != mj::Val::OBJ)
                         continue;
-                    netfilter::DisabledRoute r;
+                    pp::netfilter::DisabledRoute r;
                     r.target = mj::asStr(mj::field(d, "target"));
                     if (const mj::Val *v = mj::field(d, "via");
                         v != nullptr && v->kind == mj::Val::STR) {
