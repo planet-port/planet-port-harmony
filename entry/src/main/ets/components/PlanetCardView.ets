@@ -1,7 +1,7 @@
 // PlanetCardView.ets — 首页行星身份卡（iOS PlanetCardView.swift 直译）
 //
 // 72 磁贴（tint 实底圆角 20 + 白色动物图，PlanetIconView）+ 右上角骑缝状态
-// 角标（使用中/连接中/上次使用，36 项 #34）+ 右下角灰色齿轮（暗示整卡可点
+// 角标（使用中/连接中/上次使用，36 项 #34）+ 右下角齿轮（暗示整卡可点
 // 进设置）+ 名称 20 semibold + ID 行（等宽 secondary，CopyableValue 点击复制，
 // moon>0 时以间隔号「·」跟随「卫星 x N」）。无 chevron，按压缩放 ≈0.97 为
 // 唯一可点暗示（spring response 0.3 / damping 0.8）。
@@ -22,18 +22,15 @@ const FS_NAME: number = 20;
 const FS_ID: number = 16;
 /** moonCount 行字号（iOS .footnote 13；token 表未设档，就近直取） */
 const FS_FOOTNOTE: number = 13;
-/** 磁贴边长与角标/齿轮字号（iOS 72 / 10 / 14 直取） */
+/** 磁贴边长与角标/齿轮字号（iOS 72 / 10 / 17.5 直取） */
 const ICON_TILE: number = 72;
 const FS_BADGE: number = 10;
-const FS_GEAR: number = 14;
+const FS_GEAR: number = 17.5;
 /** 骑缝角标越界量：顶 -6（iOS offset y）、右 +10（iOS offset x） */
 const BADGE_OVERHANG_TOP: number = 6;
 const BADGE_OVERHANG_RIGHT: number = 10;
 /** 按压缩放档（iOS PressScaleButtonStyle 0.97） */
 const PRESS_SCALE: number = 0.97;
-/** 系统灰（iOS Color(uiColor: .systemGray) 浅色档 #8E8E93；深色提亮） */
-const GEAR_GRAY_LIGHT: number = 0xFF8E8E93;
-const GEAR_GRAY_DARK: number = 0xFFAEAEB2;
 
 @ComponentV2
 export struct PlanetCardView {
@@ -85,6 +82,24 @@ export struct PlanetCardView {
     return L10n.format(key, args);
   }
 
+  /**
+   * 齿轮前景色（0xFF000000 | RGB）：底色感知亮度自适应——浅底黑、深底白，
+   * 黑白均掺 5% 主色（iOS badgeForeground 直译）。themeSignal.accent 为
+   * '#AARRGGBB' string 出口，取 RGB 段解析后混合。
+   */
+  private gearColor(): number {
+    const tint = PlanetIcon.tintHex(this.planet, this.tints);
+    const r = (tint >> 16) & 0xFF, g = (tint >> 8) & 0xFF, b = tint & 0xFF;
+    const brightness = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    const base = brightness > 0.6 ? 0 : 255;
+    const accent = parseInt(themeSignal.accent.slice(3), 16);
+    const mix = (c: number): number => Math.round(0.95 * base + 0.05 * c);
+    return 0xFF000000
+      | (mix((accent >> 16) & 0xFF) << 16)
+      | (mix((accent >> 8) & 0xFF) << 8)
+      | mix(accent & 0xFF);
+  }
+
   build() {
     Column({ space: 8 }) {
       this.iconWithBadge()
@@ -115,7 +130,7 @@ export struct PlanetCardView {
 
   /** 磁贴 + 骑缝角标 + 右下角齿轮（iOS iconWithBadge 直译）。容器 82×78：
    *  磁贴 72 置 (0,6)，右上角标骑缝越出磁贴顶 6（y:6-6=0）右 10（右缘钉 82），
-   *  齿轮贴磁贴右下角外扩 1。 */
+   *  齿轮贴磁贴右下角外扩 3。 */
   @Builder
   iconWithBadge() {
     Stack() {
@@ -127,15 +142,15 @@ export struct PlanetCardView {
       if (this.showBadge) {
         this.statusBadge()
       }
-      // 右下角灰色齿轮：贴角放置（iOS overlay bottomTrailing + offset(1,1)），
+      // 右下角齿轮：贴角放置（iOS overlay bottomTrailing + offset(3,3)），
       // 圆角外扩会把它完全挤出图标外，向内收的微调直译；iOS .medium 字重（M-2）
       Column() {
         SymbolGlyph($r('sys.symbol.gearshape_fill'))
           .fontSize(FS_GEAR)
           .fontWeight(FontWeight.Medium)
-          .fontColor([this.cm.dark ? GEAR_GRAY_DARK : GEAR_GRAY_LIGHT])
+          .fontColor([this.gearColor()])
       }
-      .position({ x: ICON_TILE - FS_GEAR + 1, y: BADGE_OVERHANG_TOP + ICON_TILE - FS_GEAR + 1 })
+      .position({ x: ICON_TILE - FS_GEAR + 3, y: BADGE_OVERHANG_TOP + ICON_TILE - FS_GEAR + 3 })
     }
     .width(ICON_TILE + BADGE_OVERHANG_RIGHT)
     .height(ICON_TILE + BADGE_OVERHANG_TOP)
